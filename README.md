@@ -64,3 +64,10 @@ This public repository documents the deployed project. Production credentials, p
 [Live website](https://ipoinsight.hexname.com/) · [LinkedIn](https://www.linkedin.com/in/ganesh-kumbhar-193989228/)
 
 Feedback and constructive suggestions are welcome.
+
+
+## Copyright and repository rights
+
+**© 2026 Ganesh Kumbhar | IPO Insight India. All Rights Reserved.**
+
+This notice applies only to the original project design and code, to the extent of applicable rights. Third-party data, offer documents, names, trademarks and materials remain subject to their respective owners’ rights and terms. No ownership of third-party material is claimed. Public visibility does not grant a general open-source license; GitHub’s platform terms still apply.
