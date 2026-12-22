@@ -1,4 +1,4 @@
-name: IPO refresh and validation
+name: IPO Pages and public data
 on:
   workflow_dispatch:
   schedule:
@@ -7,21 +7,24 @@ on:
   push:
     branches: [main, independent-ipo-20261222]
     paths: ['scripts/**', 'docs/**', '.github/workflows/ipo.yml']
-permissions:
-  contents: write
+permissions: {}
 concurrency:
   group: ipo-${{ github.ref }}
   cancel-in-progress: false
 jobs:
-  refresh:
+  validate:
     runs-on: ubuntu-latest
     timeout-minutes: 8
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
       - run: python3 scripts/test.py
-      - name: Refresh or check saved dates
+      - name: Refresh calendar or retry a delayed run
+        id: refresh
+        continue-on-error: true
         run: |
           if [ "${{ github.event.schedule }}" = '0 6,9,12 * * *' ]; then
             python3 scripts/refresh.py --check || python3 scripts/refresh.py
@@ -29,12 +32,46 @@ jobs:
             python3 scripts/refresh.py
           fi
       - run: python3 scripts/test.py
-      - name: Save validated public data
-        if: github.ref == 'refs/heads/main'
+      - name: Store validated public data
+        if: github.ref == 'refs/heads/main' && steps.refresh.outcome == 'success'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git add docs/data.js
-          git diff --cached --quiet || (git commit -m 'Update published IPO records' && gh auth setup-git && git push)
+          if ! git diff --cached --quiet; then
+            git commit -m 'Refresh public IPO calendar'
+            gh auth setup-git
+            git push origin HEAD:main
+          fi
+      - uses: actions/upload-pages-artifact@v3
+        if: github.ref == 'refs/heads/main'
+        with:
+          path: docs
+      - name: Report unavailable public feeds
+        if: steps.refresh.outcome == 'failure'
+        run: echo "::warning::No new verified calendar rows. Serving the saved snapshot."
+    outputs:
+      source: ${{ steps.refresh.outcome }}
+  deploy:
+    needs: validate
+    if: github.ref == 'refs/heads/main'
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/deploy-pages@v4
+        id: deployment
+      - name: Verify deployed assets
+        run: |
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 'https://ganny28.github.io/ipo-insight-india/' | grep 'reader.js' >/dev/null
+          curl -fsSL --retry 3 'https://ganny28.github.io/ipo-insight-india/data.js' | grep '^window.IPO_DATA=' >/dev/null
+      - name: Signal a stale feed after preserving the site
+        if: needs.validate.outputs.source == 'failure'
+        run: exit 1
