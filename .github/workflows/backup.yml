@@ -1,0 +1,89 @@
+name: Verified public IPO backups
+on:
+  schedule:
+    - cron: '53 12 * * *'
+  workflow_dispatch:
+  push:
+    branches: [main, verified-site-backups]
+    paths: ['.github/workflows/backup.yml']
+permissions: {}
+concurrency:
+  group: backup-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: ${{ github.ref }}
+      - name: Restore and test an isolated public copy
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/restore"
+          git archive HEAD docs scripts ops .github/workflows | tar -x -C "$RUNNER_TEMP/restore"
+          cd "$RUNNER_TEMP/restore"
+          python3 -B scripts/test.py
+          python3 - <<'PY'
+          import json, pathlib, datetime as dt, xml.etree.ElementTree as ET
+          root = pathlib.Path("docs")
+          url = "https://ipoinsight.hexname.com/"
+          assert ET.parse(root/"sitemap.xml").findtext(".//{*}loc") == url
+          assert url+"sitemap.xml" in (root/"robots.txt").read_text()
+          assert 'rel="canonical" href="'+url+'"' in (root/"index.html").read_text()
+          feed = json.loads((root/"data.js").read_text().strip()[16:-1])
+          print("Restored calendar", feed["snapshot"]["checkedAt"])
+          PY
+          git -C "$GITHUB_WORKSPACE" rev-parse HEAD > SOURCE_COMMIT
+          find docs scripts ops .github/workflows SOURCE_COMMIT -type f -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS
+          sha256sum -c SHA256SUMS
+          tar -czf "$RUNNER_TEMP/ipo-restore.tar.gz" docs scripts ops .github/workflows SOURCE_COMMIT SHA256SUMS
+          gzip -t "$RUNNER_TEMP/ipo-restore.tar.gz"
+      - name: Preserve changed verified copies on the backup branch
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh auth setup-git
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          parent=()
+          if test -n "$(git ls-remote origin refs/heads/ipo-backup)"; then
+            git fetch --depth=1 origin refs/heads/ipo-backup
+            previous=$(git rev-parse FETCH_HEAD)
+            parent=(-p "$previous")
+          fi
+          export GIT_INDEX_FILE="$RUNNER_TEMP/backup.index"
+          export GIT_WORK_TREE="$RUNNER_TEMP/restore"
+          cd "$GIT_WORK_TREE"
+          export GIT_DIR="$GITHUB_WORKSPACE/.git"
+          git read-tree --empty
+          git add -f -- docs scripts ops .github/workflows SHA256SUMS SOURCE_COMMIT
+          tree=$(git write-tree)
+          if [ -n "${previous:-}" ] && [ "$tree" = "$(git rev-parse "$previous^{tree}")" ]; then
+            echo "Verified snapshot already stored"
+            exit 0
+          fi
+          revision=$(git commit-tree "$tree" "${parent[@]}" -m "Archive validated IPO dashboard $(git rev-parse --short HEAD)")
+          git push origin "$revision:refs/heads/ipo-backup"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ipo-restore
+          path: ${{ runner.temp }}/ipo-restore.tar.gz
+          retention-days: 30
+          if-no-files-found: error
+      - name: Alert if calendar updates have stopped
+        if: github.ref == 'refs/heads/main'
+        run: |
+          python3 - <<'PY'
+          import datetime as dt,json,pathlib
+          data=json.loads(pathlib.Path("docs/data.js").read_text().strip()[16:-1])
+          age=dt.datetime.now(dt.timezone.utc)-dt.datetime.fromisoformat(data["snapshot"]["checkedAt"])
+          if age > dt.timedelta(hours=30):
+              raise SystemExit("No fresh IPO calendar for over 30 hours. Check scheduled runs and data sources in Actions.")
+          PY

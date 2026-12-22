@@ -1,0 +1,117 @@
+name: IPO Pages and public data
+on:
+  workflow_call:
+  workflow_dispatch:
+  schedule:
+    - cron: '30 4,7,10 * * *'
+    - cron: '0 6,9,12 * * *'
+  push:
+    branches: [main, ipo-research-listings-20261222]
+    paths: ['scripts/**', 'docs/**', '.github/workflows/ipo.yml']
+permissions: {}
+concurrency:
+  group: ipo-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 12
+      - name: Establish validated fallback
+        run: |
+          if ! python3 scripts/test.py; then
+            for rev in $(git log --format=%H HEAD~1 -- docs/data.js); do
+              git show "$rev:docs/data.js" > docs/data.js || continue
+              if python3 scripts/test.py; then
+                echo "::warning::Recovered data from $rev"
+                break
+              fi
+            done
+            python3 scripts/test.py
+          fi
+          cp docs/data.js "$RUNNER_TEMP/verified.js"
+      - name: Refresh calendar or retry a delayed run
+        id: refresh
+        continue-on-error: true
+        run: |
+          if [ "${{ github.event.schedule }}" = '0 6,9,12 * * *' ]; then
+            python3 scripts/refresh.py --check || python3 scripts/refresh.py
+          else
+            python3 scripts/refresh.py || { sleep 15; python3 scripts/refresh.py; }
+          fi
+      - name: Read annual financial disclosures and listing results
+        id: financial
+        continue-on-error: true
+        run: timeout 150 python3 scripts/research.py || { sleep 10; timeout 150 python3 scripts/research.py; }
+      - name: Restore verified data if generated snapshot fails testing
+        id: snapshot
+        run: |
+          if ! python3 scripts/test.py; then
+            cp "$RUNNER_TEMP/verified.js" docs/data.js
+            python3 scripts/test.py
+            echo 'restored=true' >> "$GITHUB_OUTPUT"
+            echo "::warning::Invalid refresh discarded. Inspect public feed parsing."
+          fi
+      - name: Check public domain routing
+        run: |
+          echo "CNAME: $(dig +short CNAME ipoinsight.hexname.com)" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "Public IP: $(dig +short A ipoinsight.hexname.com | tail -n 1)"
+      - name: Store validated public data
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add docs/data.js
+          if ! git diff --cached --quiet; then
+            git commit -m 'Refresh public IPO calendar'
+            gh auth setup-git
+            git push origin HEAD:main
+          fi
+      - uses: actions/upload-pages-artifact@v3
+        if: github.ref == 'refs/heads/main'
+        with:
+          path: docs
+      - name: Report unavailable public feeds
+        if: steps.refresh.outcome == 'failure'
+        run: echo "::warning::No new verified calendar rows. Serving the saved snapshot."
+    outputs:
+      restored: ${{ steps.snapshot.outputs.restored }}
+      source: ${{ steps.refresh.outcome }}
+      research: ${{ steps.financial.outcome }}
+  deploy:
+    needs: validate
+    if: github.ref == 'refs/heads/main'
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/deploy-pages@v4
+        id: deployment
+      - name: Verify deployed assets
+        run: |
+          for attempt in 1 2 3 4; do
+            echo "DNS $(dig +short CNAME ipoinsight.hexname.com)"
+            if curl --proto '=https' --proto-redir '=https' -fsSL --max-time 20 -w '%{url_effective}\n' -o /tmp/index 'https://ipoinsight.hexname.com/' && grep -q 'reader.js' /tmp/index && curl --proto '=https' --proto-redir '=https' -fsSL --max-time 20 -o /tmp/feed 'https://ipoinsight.hexname.com/data.js' && grep -q '^window.IPO_DATA=' /tmp/feed; then
+              echo 'Independent dashboard and public data confirmed'
+              exit 0
+            fi
+            sleep 12
+          done
+          echo '::error::Check DNS, HTTPS and Pages deployment. Do not detach the previous host until the independent reader is reachable.'
+          exit 1
+      - name: Signal a stale feed after preserving the site
+        if: needs.validate.outputs.restored == 'true' || needs.validate.outputs.source == 'failure' || needs.validate.outputs.research == 'failure'
+        run: exit 1
