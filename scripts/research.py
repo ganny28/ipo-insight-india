@@ -72,12 +72,13 @@ def slug(x):
  return re.sub('[^a-z0-9]+','-',name).strip('-')
 def collect(task):
  x,fin,listed=task
- slugname=slug(x)
+ aliases={'oravel-stays':'oyo','social-worth-technologies':'fibe','gujarat-victory-forgings':'gujarat-victory-forging','sobo-films-holding':'sobo-films-holdings','mehta-hitech-industries':'mehta-hitech'}
+ slugname=aliases.get(slug(x),slug(x))
  url='https://www.ipoji.com/ipo/'+slugname+'-ipo'
  try:
   time.sleep(.45)
   p=Page(get(url))
-  if norm(slugname)+'ipo' not in norm(p.flat[:3500]):return None
+  if not any(norm(n)+'ipo' in norm(p.flat[:3500]) for n in [slugname,slug(x)]):return None
   a=annual(p) if fin and re.search(r'Financials\s*\(\s*In Cr',p.flat,re.I) else None
   l=listing(x,p,url) if listed else None
   if listed and not l and 'list price' in p.flat.lower():
@@ -94,7 +95,7 @@ def run():
   if not -45<=age<=60:continue
   old=next((r for r in items if r['key'] in x['name'].lower()),None)
   l=x.get('listing') or {}
-  need_listing=0<age<=40 and not (l.get('dateStatus')=='actual' and l.get('issuePrice') and l.get('openPrice'))
+  need_listing=0<age<=40 and (not l.get('listingDate') or date(l['listingDate'])<=today) and not (l.get('dateStatus')=='actual' and l.get('issuePrice') and l.get('openPrice'))
   need_fin=not old or (old.get('auto') and old.get('date')!=str(today) and age<=10) or any(old.get(k) is None for k in ['rev26','rev25','pat26','pat25'])
   if need_fin or need_listing:jobs.append((x,need_fin,need_listing))
  with ThreadPoolExecutor(3) as pool:
@@ -113,9 +114,11 @@ def run():
    if l:x['listing']=l;listed+=1
  if financial:research['checkedAt']=now.isoformat()
  pending=sum(1 for x in jobs if x[2])-listed
+ print('Coverage',len(items),'financial records',sum((x.get('listing') or {}).get('dateStatus')=='actual' for x in d['snapshot']['rows']),'confirmed listings')
+ 
  message=f'Annual records refreshed: {financial}. New listings: {listed}. Awaiting listing evidence: {pending}.'
  print(message)
- if jobs and not financial and not listed:print('::warning::No additional confirmed reports or listings. Existing data retained.')
+ if any(j[1] for j in jobs) and not financial and not listed:print('::warning::No additional confirmed reports or listings. Existing data retained.')
  s=d['snapshot'];s['note']=s['note'].split(' Financials and listings')[0].split(' Annual records refreshed:')[0]+' '+message
  out=DATA.with_suffix('.new');out.write_text('window.IPO_DATA='+json.dumps(d,ensure_ascii=False,separators=(',',':'),allow_nan=False).replace('<','\\u003c')+';\n',encoding='utf8');out.replace(DATA)
 if __name__=='__main__':run()
