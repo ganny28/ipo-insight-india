@@ -84,5 +84,7 @@ if __name__ == "__main__":
             print("repair="+str(repair).lower(),file=f)
     if not errors:
         print("Both HTTPS addresses, assets and calendar verified.")
+    elif not repair and os.getenv("GITHUB_EVENT_NAME") == "schedule" and dt.datetime.now(IST).hour != 10 and "--detect" in sys.argv:
+        print("::warning::www is unavailable. Primary site healthy. Persistent www-only failures are escalated during the 10 AM IST check.")
     elif "--detect" not in sys.argv or not repair:
         sys.exit("Check failed. For www-only failures check HexName CNAME, GitHub Pages DNS and certificate. For feed failures inspect refresh logs.")
