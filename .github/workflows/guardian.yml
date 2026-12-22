@@ -1,0 +1,56 @@
+name: IPO website health and automatic recovery
+on:
+  schedule:
+    - cron: '17 * * * *'
+  workflow_dispatch:
+  push:
+    branches: [main, ipo-automatic-recovery]
+    paths: ['ops/**', '.github/workflows/guardian.yml']
+permissions: {}
+concurrency:
+  group: guardian-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  scan:
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      repair: ${{ steps.health.outputs.repair }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: ${{ github.ref }}
+      - name: Check both HTTPS addresses, assets and calendar
+        id: health
+        run: python3 ops/health.py --detect
+      - name: Flag a failed pre-release check
+        if: github.ref != 'refs/heads/main' && steps.health.outputs.repair == 'true'
+        run: exit 1
+  repair:
+    needs: scan
+    if: github.ref == 'refs/heads/main' && needs.scan.outputs.repair == 'true'
+    permissions:
+      contents: write
+      pages: write
+      id-token: write
+    uses: ./.github/workflows/ipo.yml
+  verify:
+    needs: [scan, repair]
+    if: always() && !cancelled() && github.ref == 'refs/heads/main' && needs.scan.outputs.repair == 'true'
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: main
+      - name: Confirm recovery or signal a persistent problem
+        run: |
+          sleep 20
+          python3 ops/health.py
+          echo 'Public dashboard recovered and verified.' >> "$GITHUB_STEP_SUMMARY"
