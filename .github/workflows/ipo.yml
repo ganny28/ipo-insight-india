@@ -5,7 +5,7 @@ on:
     - cron: '30 4,7,10 * * *'
     - cron: '0 6,9,12 * * *'
   push:
-    branches: [main, independent-ipo-20261222]
+    branches: [main, ipo-research-listings-20261222]
     paths: ['scripts/**', 'docs/**', '.github/workflows/ipo.yml']
 permissions: {}
 concurrency:
@@ -31,9 +31,16 @@ jobs:
           else
             python3 scripts/refresh.py
           fi
+      - name: Read annual financial disclosures and listing results
+        id: financial
+        continue-on-error: true
+        run: python3 scripts/research.py
       - run: python3 scripts/test.py
+      - name: Check public domain routing
+        run: |
+          echo "Custom domain CNAME: $(dig +short CNAME ipoinsight.hexname.com)" >> "$GITHUB_STEP_SUMMARY"
       - name: Store validated public data
-        if: github.ref == 'refs/heads/main' && steps.refresh.outcome == 'success'
+        if: github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -54,6 +61,7 @@ jobs:
         run: echo "::warning::No new verified calendar rows. Serving the saved snapshot."
     outputs:
       source: ${{ steps.refresh.outcome }}
+      research: ${{ steps.financial.outcome }}
   deploy:
     needs: validate
     if: github.ref == 'refs/heads/main'
@@ -73,5 +81,5 @@ jobs:
           curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 'https://ganny28.github.io/ipo-insight-india/' | grep 'reader.js' >/dev/null
           curl -fsSL --retry 3 'https://ganny28.github.io/ipo-insight-india/data.js' | grep '^window.IPO_DATA=' >/dev/null
       - name: Signal a stale feed after preserving the site
-        if: needs.validate.outputs.source == 'failure'
+        if: needs.validate.outputs.source == 'failure' || needs.validate.outputs.research == 'failure'
         run: exit 1
