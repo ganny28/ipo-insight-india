@@ -85,8 +85,45 @@ def collect(task):
    other='https://groww.in/ipo/'+slugname+'-ipo'
    try:l=listing(x,p,url,(Page(get(other)).flat,other))
    except Exception:pass
+  lot=re.search(r'Lot size\s*([\d,]+)\s+shares\b',p.flat,re.I)
+  if not x.get('lot') and lot and 0<int(lot[1].replace(',',''))<1000000:
+   x['lot']=int(lot[1].replace(',',''));x['lotSource']=url
   return x,a,l,url
  except Exception as exc:print('Skipped',slugname,type(exc).__name__)
+def market_closes(rows):
+ import csv,io,zipfile,urllib.request
+ groups={}
+ for x in rows:
+  l=x.get('listing') or {}
+  if not x['symbol'] or l.get('dateStatus')!='actual' or l.get('closePrice') or l.get('exchange') not in ('NSE','BSE'):continue
+  day=date(l['listingDate'])
+  if not 0<=(today-day).days<=30:continue
+  if day==today and (now.hour,now.minute)<(11,30):continue
+  groups.setdefault((day,l['exchange']),[]).append(x)
+ count=0
+ for (day,exchange),items in sorted(groups.items(),reverse=True)[:14]:
+  prefix='https://nsearchives.nseindia.com/content/cm/' if exchange=='NSE' else 'https://www.bseindia.com/download/BhavCopy/Equity/'
+  url=prefix+f'BhavCopy_{exchange}_CM_0_0_0_F_{day:%Y%m%d}_0000.csv'
+  if exchange=='NSE':url+='.zip'
+  try:
+   with urllib.request.urlopen(url,timeout=9) as r:raw=r.read(8000000)
+   if raw.startswith(b'PK'):
+    with zipfile.ZipFile(io.BytesIO(raw)) as z:
+     f=next(a for a in z.infolist() if a.filename.lower().endswith('.csv') and a.file_size<20000000)
+     raw=z.read(f)
+   quotes={}
+   for row in csv.DictReader(io.StringIO(raw.decode('utf-8-sig'))):
+    if row.get('TradDt')!=str(day) or row.get('SctySrs','').strip() not in ('EQ','SM','ST','BE','A','B','M','MT','T','X','XT'):continue
+    quotes.setdefault(row['TckrSymb'].strip(),[]).append(row)
+   for x in items:
+    q=quotes.get(x['symbol'],[]);l=x['listing']
+    if len(q)!=1:continue
+    op=num(q[0]['OpnPric']);cl=num(q[0]['ClsPric'])
+    if op and cl and cl>0 and abs(op-l['openPrice'])<.005:
+     l.update(closePrice=cl,openingSource=l['priceSource'],priceSource=url,asof=today.isoformat());count+=1
+  except Exception as exc:print('No matched close',day,exchange,type(exc).__name__)
+ print('New exchange closes',count)
+
 def run():
  d=load();research=d['research'];items=research['rows'];jobs=[];financial=listed=0
  for x in d['snapshot']['rows']:
@@ -97,7 +134,7 @@ def run():
   l=x.get('listing') or {}
   need_listing=0<age<=40 and (not l.get('listingDate') or date(l['listingDate'])<=today) and not (l.get('dateStatus')=='actual' and l.get('issuePrice') and l.get('openPrice'))
   need_fin=not old or (old.get('auto') and old.get('date')!=str(today) and age<=10) or any(old.get(k) is None for k in ['rev26','rev25','pat26','pat25'])
-  if need_fin or need_listing:jobs.append((x,need_fin,need_listing))
+  if need_fin or need_listing or not x.get("lot"):jobs.append((x,need_fin,need_listing))
  with ThreadPoolExecutor(3) as pool:
   for result in pool.map(collect,jobs[:65]):
    if not result:continue
@@ -112,6 +149,7 @@ def run():
     if url not in r['sources']:r['sources'].append(url)
     financial+=1
    if l:x['listing']=l;listed+=1
+ market_closes(d["snapshot"]["rows"])
  if financial:research['checkedAt']=now.isoformat()
  pending=sum(1 for x in jobs if x[2])-listed
  print('Coverage',len(items),'financial records',sum((x.get('listing') or {}).get('dateStatus')=='actual' for x in d['snapshot']['rows']),'confirmed listings')
