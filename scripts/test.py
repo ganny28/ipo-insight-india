@@ -26,3 +26,21 @@ const h=IPO_DATA.history;if(h.length){let id=h[0].id;assert((await (await readIP
 location.protocol='https:';global.fetch=async()=>new Response(fs.readFileSync('data.js'));assert((await (await readIPO('/api/snapshot')).json()).rows.length===IPO_DATA.snapshot.rows.length);process.exit(0)})().catch(e=>{console.error(e);process.exit(1)})
 """],cwd=DATA.parent,check=True)
 print('Verified',len(rows),'IPOs and',len(d['history']),'observations')
+
+from research import Page,annual,listing
+financial=Page('<table><tr><th></th><th>30-Sep-26</th><th>31-Mar-26</th><th>31-Mar-25</th></tr><tr><td>Revenue</td><td>999</td><td>100</td><td>50</td></tr><tr><td>Profit After Tax</td><td>77</td><td>9</td><td>(2)</td></tr></table>')
+assert annual(financial)==dict(rev26=100,rev25=50,pat26=9,pat25=-2)
+testx=dict(close='2026-12-17',low=184,high=194)
+raw='Test IPO listed on NSE SME on December 22, 2026 at ₹180, a discount to the issue price of ₹194. List price 180.0 Listing date 22 Dec 2026'
+assert listing(testx,Page(raw),Z)['openPrice']==180
+assert not listing(testx,Page(raw.replace('issue price','price band')),Z)
+assert not listing(testx,Page(raw.replace('22 Dec 2026','22 Dec 2036')),Z)
+assert not listing(testx,Page(raw),Z,('Issue price ₹192 Listing price ₹180',Z))
+for x in rows:
+ l=x.get('listing') or {}
+ if l.get('dateStatus')=='actual':
+  assert l.get('exchange') in ['NSE','BSE'] and l['priceSource'].startswith('https://') and l['issueSource'].startswith('https://')
+  assert l['issuePrice']>0 and l['openPrice']>0 and date(l['listingDate'])<=today
+for r in d['research']['rows']:
+ if r.get('auto'):assert r['sources'] and all(isinstance(r.get(k),(float,int)) for k in ['rev26','pat26','rev25','pat25'])
+print('Research and listing safeguards passed')
