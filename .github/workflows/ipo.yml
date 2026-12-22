@@ -81,7 +81,7 @@ jobs:
         run: |
           for attempt in 1 2 3 4; do
             echo "DNS $(dig +short CNAME ipoinsight.hexname.com)"
-            if curl --proto '=https' --proto-redir '=https' -fsSL --max-time 20 -w '%{url_effective}\n' -o /tmp/index 'https://ganny28.github.io/ipo-insight-india/' && grep -q 'reader.js' /tmp/index && curl --proto '=https' --proto-redir '=https' -fsSL --max-time 20 -o /tmp/feed 'https://ganny28.github.io/ipo-insight-india/data.js' && grep -q '^window.IPO_DATA=' /tmp/feed; then
+            if curl --proto '=https' --proto-redir '=https' -fsSL --max-time 20 -w '%{url_effective}\n' -o /tmp/index 'https://ipoinsight.hexname.com/' && grep -q 'reader.js' /tmp/index && curl --proto '=https' --proto-redir '=https' -fsSL --max-time 20 -o /tmp/feed 'https://ipoinsight.hexname.com/data.js' && grep -q '^window.IPO_DATA=' /tmp/feed; then
               echo 'Independent dashboard and public data confirmed'
               exit 0
             fi
