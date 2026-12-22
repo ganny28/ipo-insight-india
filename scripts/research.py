@@ -70,6 +70,16 @@ def listing(x,p,url,secondary=None):
 def slug(x):
  name=re.sub(r'\b(limited|ltd)\.?$','',x['name'].lower()).strip()
  return re.sub('[^a-z0-9]+','-',name).strip('-')
+def scheduled_listing(x,body):
+ t=Page(body).flat
+ if norm(slug(x))+'ipo' not in norm(t[:1600]):return
+ close=re.search(r'Issue close date\s+(\d{1,2} [A-Za-z]{3} 20\d\d)',t,re.I)
+ match=re.search(r'Listing date\s+(\d{1,2} [A-Za-z]{3} 20\d\d)',t,re.I)
+ if close and match and date(close[1])==date(x['close']):
+  when=date(match[1])
+  if 0<(when-date(close[1])).days<=40:
+   return dict(x.get('listing') or {},listingDate=when.isoformat(),dateStatus='tentative',scheduleSource=x['source'])
+
 def collect(task):
  x,fin,listed=task
  aliases={'oravel-stays':'oyo','social-worth-technologies':'fibe','gujarat-victory-forgings':'gujarat-victory-forging','sobo-films-holding':'sobo-films-holdings','mehta-hitech-industries':'mehta-hitech'}
@@ -130,6 +140,11 @@ def run():
   if not x.get('close'):continue
   age=(today-date(x['close'])).days
   if not -45<=age<=60:continue
+  if 0<=age<=4 and not (x.get('listing') or {}).get('listingDate') and re.fullmatch(r'https://zerodha\.com/ipo/\d+/[a-zA-Z0-9-]+/',x['source']):
+   try:
+    planned=scheduled_listing(x,get(x['source']))
+    if planned:x['listing']=planned
+   except Exception:pass
   old=next((r for r in items if r['key'] in x['name'].lower()),None)
   l=x.get('listing') or {}
   need_listing=0<age<=40 and (not l.get('listingDate') or date(l['listingDate'])<=today) and not (l.get('dateStatus')=='actual' and l.get('issuePrice') and l.get('openPrice'))
