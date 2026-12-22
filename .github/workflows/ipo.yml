@@ -38,7 +38,8 @@ jobs:
       - run: python3 scripts/test.py
       - name: Check public domain routing
         run: |
-          echo "Custom domain CNAME: $(dig +short CNAME ipoinsight.hexname.com)" >> "$GITHUB_STEP_SUMMARY"
+          echo "CNAME: $(dig +short CNAME ipoinsight.hexname.com)" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "Public IP: $(dig +short A ipoinsight.hexname.com | tail -n 1)"
       - name: Store validated public data
         if: github.ref == 'refs/heads/main'
         env:
@@ -78,8 +79,16 @@ jobs:
         id: deployment
       - name: Verify deployed assets
         run: |
-          curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 'https://ganny28.github.io/ipo-insight-india/' | grep 'reader.js' >/dev/null
-          curl -fsSL --retry 3 'https://ganny28.github.io/ipo-insight-india/data.js' | grep '^window.IPO_DATA=' >/dev/null
+          for attempt in 1 2 3 4; do
+            echo "DNS $(dig +short CNAME ipoinsight.hexname.com)"
+            if curl --proto '=https' --proto-redir '=https' -fsSL --max-time 20 -w '%{url_effective}\n' -o /tmp/index 'https://ganny28.github.io/ipo-insight-india/' && grep -q 'reader.js' /tmp/index && curl --proto '=https' --proto-redir '=https' -fsSL --max-time 20 -o /tmp/feed 'https://ganny28.github.io/ipo-insight-india/data.js' && grep -q '^window.IPO_DATA=' /tmp/feed; then
+              echo 'Independent dashboard and public data confirmed'
+              exit 0
+            fi
+            sleep 12
+          done
+          echo '::error::Check DNS, HTTPS and Pages deployment. Do not detach the previous host until the independent reader is reachable.'
+          exit 1
       - name: Signal a stale feed after preserving the site
         if: needs.validate.outputs.source == 'failure' || needs.validate.outputs.research == 'failure'
         run: exit 1
