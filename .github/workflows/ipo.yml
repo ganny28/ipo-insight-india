@@ -1,0 +1,40 @@
+name: IPO refresh and validation
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '30 4,7,10 * * *'
+    - cron: '0 6,9,12 * * *'
+  push:
+    branches: [main, independent-ipo-20261222]
+    paths: ['scripts/**', 'docs/**', '.github/workflows/ipo.yml']
+permissions:
+  contents: write
+concurrency:
+  group: ipo-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python3 scripts/test.py
+      - name: Refresh or check saved dates
+        run: |
+          if [ "${{ github.event.schedule }}" = '0 6,9,12 * * *' ]; then
+            python3 scripts/refresh.py --check || python3 scripts/refresh.py
+          else
+            python3 scripts/refresh.py
+          fi
+      - run: python3 scripts/test.py
+      - name: Save validated public data
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add docs/data.js
+          git diff --cached --quiet || (git commit -m 'Update published IPO records' && gh auth setup-git && git push)
