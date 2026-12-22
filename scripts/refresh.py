@@ -1,6 +1,8 @@
 """Public data only. Dates use IST. Preserve original observation dates on partial updates."""
 import datetime as dt,json,re,sys,urllib.request,subprocess,shutil,os
 from pathlib import Path
+from urllib.parse import urljoin
+import html as markup
 from html.parser import HTMLParser
 from concurrent.futures import ThreadPoolExecutor
 DATA=Path(__file__).resolve().parents[1]/'docs/data.js'
@@ -50,6 +52,7 @@ def broker(rows):
    match=re.search(r'\b([A-Z0-9&-]{2,22})\s+(?:Mainboard|SME)\s+(.+?)\s+(\d{1,2})(?:st|nd|th|rd)?(?: ([A-Za-z]{3}))?\s*[–—-]\s*(\d{1,2})(?:st|nd|th|rd)? ([A-Za-z]{3}) (20\d\d)',a)
    if not match:continue
    symbol,name,x,m,y,n,year=match.groups()
+   name=re.sub(r'\s+20\d\d-\d\d-\d\d.*$', '',name).strip()
    if re.search(r'\b(InvIT|REIT|Trust|FPO|NCD)\b',name,re.I):continue
    start=date(x+' '+(m or n)+' '+year);end=date(y+' '+n+' '+year)
    yield name,symbol,start,end,prices(row[-1]),Z
@@ -93,10 +96,62 @@ def read_source(url):
    if not chrome:return []
    html=subprocess.run([chrome,'--headless','--disable-gpu','--virtual-time-budget=16000','--dump-dom',url],timeout=65,capture_output=True,check=True).stdout.decode('utf8','replace')
    if 'Consolidated Bid Details' not in html:return []
-  else:html=get(url)
+  else:
+   html=get(url);save_links(html)
   table.feed(html)
   return list(broker(table.rows)) if url==Z else table.rows
  except Exception as e:print('Source unavailable',url,type(e).__name__);return []
+
+links={}
+def save_links(body):
+ for href in re.findall(r"""href\s*=\s*["']([^"']+)["']""",body,re.I):
+  url=urljoin(Z,href).rstrip('/')+'/'
+  m=re.fullmatch(r'https://zerodha\.com/ipo/\d+/([a-zA-Z0-9-]+)/',url)
+  if m:links[norm(m[1])]=url
+def clean_name(name):
+ return re.sub(r'\s+20\d\d-\d\d-\d\d.*$', '',name).strip()
+def tidy(rows):
+ keep=[x for x in rows if not x['id'].startswith('issue-')]
+ for x in rows:
+  if not x['id'].startswith('issue-'):continue
+  x['name']=clean_name(x['name'])
+  if any(norm(z['name'])==norm(x['name']) and z['open']==x['open'] for z in keep):continue
+  keep.append(x)
+ rows[:]=keep
+def detail(x,body,url,hist):
+ flat=' '.join(markup.unescape(re.sub('<[^>]+>',' ',body)).split())
+ lot=re.search(r'Lot size\s+([\d,]+)\s*[–—-]\s*₹',flat,re.I)
+ if not x['lot'] and lot and 0<int(lot[1].replace(',',''))<=100000:x['lot']=int(lot[1].replace(',',''))
+ match=re.search(r'Subscription numbers as of\s+(\d{1,2}:\d\d [AP]M) on (\w+ \d{1,2}, 20\d\d)',flat,re.I)
+ if not match:return False
+ when=dt.datetime.strptime(match[2]+' '+match[1],'%B %d, %Y %I:%M %p').replace(tzinfo=dt.timezone(dt.timedelta(hours=5,minutes=30)))
+ if not date(x['open'])<=when.date()<=min(today,date(x['close'])):return False
+ if x.get('asof') and when.date()<date(x['asof']):return False
+ if x.get('bidTime') and when<=dt.datetime.fromisoformat(x['bidTime']):return False
+ table=Table();table.feed(body)
+ labels={'institutional':'qib','qib':'qib','nii':'nii','retail':'retail','total':'total'}
+ values={}
+ for row in table.rows:
+  k=labels.get(row[0].strip().lower())
+  m=re.fullmatch(r'([0-9,.]+)\s*[xX×]',row[-1])
+  if k and m and len(row)>=3:values[k]=float(m[1].replace(',',''))
+ if 'total' not in values or len(values)<2 or not all(0<=v<100000 for v in values.values()):return False
+ before={k:x[k] for k in ['total','qib','nii','retail']}
+ if any(v is not None and k not in values for k,v in before.items()):return False
+ x.update(values,asof=when.date().isoformat(),source=url,bidTime=when.isoformat())
+ hist.append(dict(id=x['id'],name=x['name'],observedAt=now.isoformat(),sourceAsOf=x['asof'],source=url,**{k:values.get(k) for k in before}))
+ return True
+def enrich(rows,hist):
+ count=0
+ for x in rows:
+  key=norm(x['name'])
+  if key not in links or not x.get('open') or not x.get('close'):continue
+  if date(x['open'])>today+dt.timedelta(days=10) or date(x['close'])<today-dt.timedelta(days=1):continue
+  if x.get('bidTime') and date(x['close'])<today and x['asof']==x['close']:continue
+  if date(x['open'])>today and x.get('lot'):continue
+  try:count+=int(detail(x,get(links[key]),links[key],hist))
+  except Exception as err:print('Detail unavailable',x['id'],type(err).__name__)
+ return count
 def main():
  d=load();s=d['snapshot'];rows=s['rows']
  if '--check' in sys.argv:
@@ -104,11 +159,14 @@ def main():
   if not dt.timedelta()<=age<dt.timedelta(minutes=89):sys.exit('Delayed calendar refresh')
   return
  with ThreadPoolExecutor(3) as pool:a,b,c=pool.map(read_source,[NSE,Z,MARKET])
- n=sum(merge(rows,r,today) for r in a+b)
+ tidy(rows)
+ calendars={norm(rec[0]):rec for rec in b+a}
+ n=sum(merge(rows,r,today) for r in calendars.values())
+ updated=enrich(rows,d['history'])
  subs=subscriptions(rows,c,today,d['history'])
- if not n and not subs:sys.exit('No usable current public data. Keeping the last successful version.')
+ if not n and not subs and not updated:sys.exit('No usable current public data. Keeping the last successful version.')
  rows.sort(key=lambda r:r.get('open') or '',reverse=True)
- s.update(checkedAt=now.isoformat(),note=f'Calendar matches: {n}. NSE totals checked: {subs}. Missing values unavailable. Financials, category bids and listings are archived unless separately updated.')
+ s.update(checkedAt=now.isoformat(),note=f'Calendar matches: {n}. New broker subscription observations: {updated}. NSE totals checked: {subs}. Missing values unavailable. Financials and listings are archived unless separately updated.')
  d['history']=[r for r in d['history'] if r['observedAt'][:10]>=(today-dt.timedelta(days=90)).isoformat()]
  temp=DATA.with_suffix('.tmp')
  temp.write_text('window.IPO_DATA='+json.dumps(d,ensure_ascii=False,separators=(',',':'),allow_nan=False).replace('<','\\u003c')+';\n',encoding='utf8')
