@@ -19,7 +19,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 12
@@ -73,9 +73,12 @@ jobs:
           if ! git diff --cached --quiet; then
             git commit -m 'Refresh public IPO calendar'
             gh auth setup-git
+            # Incorporate concurrent non-conflicting changes before pushing. Never force-push.
+            git pull --rebase origin main
+            python3 scripts/test.py
             git push origin HEAD:main
           fi
-      - uses: actions/upload-pages-artifact@v3
+      - uses: actions/upload-pages-artifact@v5.0.1
         if: github.ref == 'refs/heads/main'
         with:
           path: docs
@@ -98,7 +101,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 8
     steps:
-      - uses: actions/deploy-pages@v4
+      - uses: actions/deploy-pages@v5.0.1
         id: deployment
       - name: Verify deployed assets
         run: |
