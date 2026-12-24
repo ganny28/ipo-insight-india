@@ -4,6 +4,12 @@
 
 🌐 **[Open the live dashboard](https://ipoinsight.hexname.com/)** · [LinkedIn project launch](https://lnkd.in/p/dAe4z5Ph)
 
+## Dashboard preview
+
+[![Actual IPO Insight India dashboard, captured 25 December 2026](ipo-dashboard-preview-2026-12-25.jpg)](https://ipoinsight.hexname.com/)
+
+*Actual screenshot of the deployed dashboard (25 December 2026). Click the image to open the live website. Displayed figures are a dated research snapshot, not live market data.*
+
 ## Overview
 
 IPO Insight India brings published Indian IPO information into a single accessible dashboard. The project focuses on data collection, validation, financial analysis, visualization and automated maintenance rather than stock tips or trading execution.
