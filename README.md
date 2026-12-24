@@ -2,7 +2,9 @@
 
 **AI-assisted IPO research and analytics dashboard** | Personal portfolio project by **Ganesh Kumbhar**, MCA (Data Science), SPPU
 
-🌐 **[Open the live dashboard](https://ipoinsight.hexname.com/)** · [LinkedIn project launch](https://lnkd.in/p/dAe4z5Ph)
+🌐 **[IPO Insight India — live IPO research dashboard](https://ipoinsight.hexname.com/)** · [LinkedIn project launch](https://lnkd.in/p/dAe4z5Ph)
+
+**Explore:** [IPO listing gain calculator](https://ipoinsight.hexname.com/calculator.html) · [IPO guide in Marathi](https://ipoinsight.hexname.com/ipo-marathi.html) · [About IPO Insight India and its methodology](https://ipoinsight.hexname.com/project.html)
 
 ## Dashboard preview
 
