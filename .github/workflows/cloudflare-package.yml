@@ -1,5 +1,5 @@
 # Builds a verified fallback ZIP and deploys changes only to the existing Cloudflare project.
-# Manual runs package only unless deploy is selected. Data-only updates are served from the primary feed.
+# Manual runs package only unless deploy or reconcile is selected; scheduled sitemap reconciliation deploys only on differences.
 # Keep canonical and original data host until a planned SEO migration.
 name: Cloudflare deployment package
 on:
@@ -9,6 +9,12 @@ on:
         description: Deploy to the existing Cloudflare production project
         type: boolean
         default: false
+      reconcile:
+        description: Compare live sitemap and deploy only if different
+        type: boolean
+        default: false
+  schedule:
+    - cron: '37 13 * * *'
   push:
     branches: [main]
     paths:
@@ -77,15 +83,52 @@ jobs:
           path: ipoinsight-cloudflare.zip
           if-no-files-found: error
           retention-days: 30
+      - name: Decide whether production deployment is needed
+        id: decision
+        env:
+          TRIGGER: ${{ github.event_name }}
+          MANUAL_DEPLOY: ${{ inputs.deploy }}
+          MANUAL_RECONCILE: ${{ inputs.reconcile }}
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_REF" != 'refs/heads/main' ]; then
+            echo 'deploy=false' >> "$GITHUB_OUTPUT"
+          elif [ "$TRIGGER" = push ] || [ "$MANUAL_DEPLOY" = true ]; then
+            echo 'deploy=true' >> "$GITHUB_OUTPUT"
+          elif [ "$TRIGGER" = schedule ] || [ "$MANUAL_RECONCILE" = true ]; then
+            python3 - <<'PY'
+          import os, pathlib, urllib.request, xml.etree.ElementTree as ET, zipfile
+          url='https://ipoinsightindia.pages.dev/sitemap.xml'
+          req=urllib.request.Request(url,headers={'Cache-Control':'no-cache','User-Agent':'IPO-Insight-Reconcile/1.0'})
+          with urllib.request.urlopen(req,timeout=20) as response:
+              if response.status!=200 or response.url!=url:
+                  raise ValueError('Unexpected live mirror sitemap response; no deployment attempted')
+              live=ET.fromstring(response.read(8_000_001))
+          with zipfile.ZipFile('ipoinsight-cloudflare.zip') as archive:
+              expected=ET.fromstring(archive.read('sitemap.xml'))
+          ns='{http://www.sitemaps.org/schemas/sitemap/0.9}'
+          if live.tag!=ns+'urlset' or expected.tag!=live.tag:
+              raise ValueError('Unexpected sitemap XML; manual review required')
+          def shape(x):
+              return (x.tag,dict(x.attrib),(x.text or '').strip(),[shape(c) for c in x])
+          deploy=shape(live)!=shape(expected)
+          with open(os.environ['GITHUB_OUTPUT'],'a',encoding='utf-8') as out:
+              print('deploy='+str(deploy).lower(),file=out)
+          with open(os.environ['GITHUB_STEP_SUMMARY'],'a',encoding='utf-8') as summary:
+              print('Sitemap differs; deployment needed.' if deploy else 'Sitemap already synchronized; no production deployment needed.',file=summary)
+          PY
+          else
+            echo 'deploy=false' >> "$GITHUB_OUTPUT"
+          fi
       - name: Prepare pinned official deployment CLI
-        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || inputs.deploy == true)
+        if: steps.decision.outputs.deploy == 'true'
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/cloudflare-site" "$RUNNER_TEMP/cloudflare-cli"
           unzip -q ipoinsight-cloudflare.zip -d "$RUNNER_TEMP/cloudflare-site"
           npm install --prefix "$RUNNER_TEMP/cloudflare-cli" --no-audit --no-fund wrangler@4.177.0
       - name: Verify existing project and deploy production
-        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || inputs.deploy == true)
+        if: steps.decision.outputs.deploy == 'true'
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -111,13 +154,13 @@ jobs:
           )
           "$RUNNER_TEMP/cloudflare-cli/node_modules/.bin/wrangler" pages deploy "$RUNNER_TEMP/cloudflare-site" --project-name=ipoinsightindia --branch="$branch" --commit-hash="$GITHUB_SHA"
       - name: Verify production mirror after deployment
-        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || inputs.deploy == true)
+        if: steps.decision.outputs.deploy == 'true'
         run: |
           set -euo pipefail
           base='https://ipoinsightindia.pages.dev'
           for attempt in 1 2 3 4; do
-            if curl -fsSL --proto '=https' --proto-redir '=https' --max-time 20 "$base/" -o "$RUNNER_TEMP/mirror-index" && cmp -s "$RUNNER_TEMP/mirror-index" "$RUNNER_TEMP/cloudflare-site/index.html" && curl -fsSL --max-time 15 "$base/ads.txt" -o "$RUNNER_TEMP/mirror-ads" && cmp -s "$RUNNER_TEMP/mirror-ads" "$RUNNER_TEMP/cloudflare-site/ads.txt" && curl -fsSL --max-time 15 "$base/reader.js" -o "$RUNNER_TEMP/mirror-reader" && cmp -s "$RUNNER_TEMP/mirror-reader" "$RUNNER_TEMP/cloudflare-site/reader.js"; then
-              echo 'Existing production domain, ads.txt and data reader confirmed.' >> "$GITHUB_STEP_SUMMARY"
+            if curl -fsSL --proto '=https' --proto-redir '=https' --max-time 20 "$base/" -o "$RUNNER_TEMP/mirror-index" && cmp -s "$RUNNER_TEMP/mirror-index" "$RUNNER_TEMP/cloudflare-site/index.html" && curl -fsSL --max-time 15 "$base/ads.txt" -o "$RUNNER_TEMP/mirror-ads" && cmp -s "$RUNNER_TEMP/mirror-ads" "$RUNNER_TEMP/cloudflare-site/ads.txt" && curl -fsSL --max-time 15 "$base/reader.js" -o "$RUNNER_TEMP/mirror-reader" && cmp -s "$RUNNER_TEMP/mirror-reader" "$RUNNER_TEMP/cloudflare-site/reader.js" && curl -fsSL --max-time 15 "$base/sitemap.xml" -o "$RUNNER_TEMP/mirror-sitemap" && cmp -s "$RUNNER_TEMP/mirror-sitemap" "$RUNNER_TEMP/cloudflare-site/sitemap.xml"; then
+              echo 'Existing production domain, ads.txt, data reader and sitemap confirmed.' >> "$GITHUB_STEP_SUMMARY"
               exit 0
             fi
             sleep 12
