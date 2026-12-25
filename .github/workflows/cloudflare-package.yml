@@ -1,0 +1,70 @@
+# This builds an uploadable ZIP only. It never changes a live website.
+# Actions > Cloudflare deployment package > Run workflow > main.
+# Download cloudflare-ready, extract it, then upload ipoinsight-cloudflare.zip
+# to the existing Cloudflare Pages project (ipoinsightindia) > Create deployment.
+# Keep the current canonical and original data host until a planned SEO migration.
+name: Cloudflare deployment package
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/cloudflare-package.yml'
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Build and validate Cloudflare ZIP
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re, shutil, tempfile, zipfile
+
+          with tempfile.TemporaryDirectory() as tmp:
+              root = Path(tmp) / 'site'
+              shutil.copytree('docs', root)
+              index = root / 'index.html'
+              html = index.read_text(encoding='utf-8')
+              verification = '<meta name="google-site-verification" content="2ud_7VdGNnyWBuoCzKxiEvtFOASGZiBvxO9ndA7_zLc" />'
+              if verification not in html:
+                  if 'google-site-verification' in html:
+                      raise ValueError('Verification markup changed; review before packaging')
+                  html, count = re.subn(r'</head>', verification + '\n</head>', html, flags=re.I)
+                  if count != 1:
+                      raise ValueError('Expected one HTML head closing tag')
+                  index.write_text(html, encoding='utf-8')
+              reader = root / 'reader.js'
+              js = reader.read_text(encoding='utf-8')
+              local = "fetch('./data.js'"
+              remote = "fetch('https://ipoinsight.hexname.com/data.js'"
+              if js.count(local) == 1 and remote not in js:
+                  reader.write_text(js.replace(local, remote), encoding='utf-8')
+              elif js.count(remote) != 1 or local in js:
+                  raise ValueError('Data URL changed; review before packaging')
+              ads = 'google.com, pub-6637807466379366, DIRECT, f08c47fec0942fa0\n'
+              (root / 'ads.txt').write_text(ads, encoding='utf-8')
+              required = {'index.html', 'data.js', 'reader.js', 'ads.txt', 'robots.txt', 'sitemap.xml', 'style.css', 'app.js'}
+              with zipfile.ZipFile('ipoinsight-cloudflare.zip', 'w', compression=zipfile.ZIP_DEFLATED) as archive:
+                  for file in sorted(root.rglob('*')):
+                      if file.is_file():
+                          archive.write(file, file.relative_to(root).as_posix())
+              with zipfile.ZipFile('ipoinsight-cloudflare.zip') as archive:
+                  assert required.issubset(archive.namelist()), 'Required files missing'
+                  assert archive.testzip() is None, 'ZIP integrity check failed'
+                  assert verification in archive.read('index.html').decode()
+                  assert remote in archive.read('reader.js').decode()
+                  assert archive.read('ads.txt').decode() == ads
+                  print(f'Validated {len(archive.namelist())} files in the Cloudflare ZIP')
+          PY
+      - uses: actions/upload-artifact@v7
+        with:
+          name: cloudflare-ready
+          path: ipoinsight-cloudflare.zip
+          if-no-files-found: error
+          retention-days: 30
