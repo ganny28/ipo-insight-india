@@ -1,0 +1,106 @@
+# Read-only checks for the existing monetization mirror; no tokens or paid API.
+name: Cloudflare mirror and AdSense file health
+on:
+  schedule:
+    - cron: '41 * * * *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/mirror-health.yml']
+permissions: {}
+concurrency:
+  group: cloudflare-mirror-health
+  cancel-in-progress: false
+jobs:
+  monitor:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check mirror HTTPS, public data and verification files
+        run: |
+          python3 - <<'PY'
+          import concurrent.futures as futures
+          import datetime as dt
+          import json, os, time, urllib.request, urllib.parse
+          main = 'https://ipoinsight.hexname.com'
+          mirror = 'https://ipoinsightindia.pages.dev'
+          ads = 'google.com, pub-6637807466379366, DIRECT, f08c47fec0942fa0'
+          class SameOrigin(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, req, fp, code, msg, headers, newurl):
+                  if urllib.parse.urlsplit(req.full_url)[:2] != urllib.parse.urlsplit(newurl)[:2]:
+                      raise ValueError('Unexpected cross-origin redirect')
+                  return super().redirect_request(req, fp, code, msg, headers, newurl)
+          def get(url, origin=None):
+              headers = {'Cache-Control': 'no-cache', 'User-Agent': 'IPO-Insight-Health/1.0'}
+              if origin:
+                  headers['Origin'] = origin
+              request = urllib.request.Request(url, headers=headers)
+              with urllib.request.build_opener(SameOrigin).open(request, timeout=15) as response:
+                  if response.status != 200:
+                      raise ValueError('Expected HTTP 200')
+                  body = response.read(8_000_001)
+                  if len(body) > 8_000_000 or not body:
+                      raise ValueError('Empty or unexpectedly large response')
+                  return body.decode('utf-8'), response.headers
+          def homepage():
+              html, _ = get(mirror + '/')
+              if 'reader.js' not in html or 'IPO Insight India' not in html or '2ud_7VdGNnyWBuoCzKxiEvtFOASGZiBvxO9ndA7_zLc' not in html:
+                  raise ValueError('Homepage or Search Console verification marker missing')
+          def reader():
+              js, _ = get(mirror + '/reader.js')
+              if main + '/data.js' not in js:
+                  raise ValueError('Mirror no longer uses the independent public data feed')
+          def adfile():
+              txt, _ = get(mirror + '/ads.txt')
+              if ads not in [line.strip() for line in txt.splitlines()]:
+                  raise ValueError('Expected public ads.txt publisher line is missing')
+          def feed():
+              text, headers = get(main + '/data.js', mirror)
+              if headers.get('Access-Control-Allow-Origin') not in ('*', mirror):
+                  raise ValueError('Browser cross-origin data access is not enabled')
+              text = text.strip()
+              if not text.startswith('window.IPO_DATA=') or not text.endswith(';'):
+                  raise ValueError('Invalid public data format')
+              data = json.loads(text[16:-1])
+              snapshot = data['snapshot']
+              if len(snapshot['rows']) < 39 or len(data['research']['rows']) < 15:
+                  raise ValueError('Public data incomplete')
+              checked = dt.datetime.fromisoformat(snapshot['checkedAt'].replace('Z', '+00:00'))
+              age = dt.datetime.now(dt.timezone.utc) - checked
+              if age > dt.timedelta(hours=30) or age < -dt.timedelta(minutes=5):
+                  raise ValueError('Public data timestamp is stale or invalid')
+              print('Public data checked at', checked.isoformat())
+          def guides():
+              for page in ('calculator.html', 'ipo-marathi.html', 'ipo-research-guide.html', 'project.html'):
+                  html, _ = get(mirror + '/' + page)
+                  if '<html' not in html.lower():
+                      raise ValueError('Expected HTML for ' + page)
+          def probe(item):
+              name, func = item
+              for attempt in range(3):
+                  try:
+                      func()
+                      return name, None
+                  except Exception as exc:
+                      error = str(exc)
+                      if attempt < 2:
+                          time.sleep(8)
+              return name, error
+          checks = [('Homepage', homepage), ('Data reader', reader), ('ads.txt', adfile), ('Freshness and CORS', feed), ('Guides and tools', guides)]
+          with futures.ThreadPoolExecutor(max_workers=5) as pool:
+              results = list(pool.map(probe, checks))
+          report = ['# Cloudflare mirror health']
+          failed = False
+          for name, error in results:
+              if error:
+                  failed = True
+                  print('::error::' + name + ': ' + error)
+                  report.append('- FAIL: ' + name + ': ' + error)
+              else:
+                  print('PASS:', name)
+                  report.append('- PASS: ' + name)
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as summary:
+              summary.write('\n'.join(report) + '\n')
+          if failed:
+              raise SystemExit('Mirror issue persisted after retry. Check Cloudflare deployment, primary feed and the maintenance guide.')
+          PY
