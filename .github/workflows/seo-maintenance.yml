@@ -104,7 +104,7 @@ jobs:
           live=ET.fromstring(get(base+'sitemap.xml'))
           robots=get(base+'robots.txt').decode()
           if base+'sitemap.xml' not in robots: raise ValueError('Live sitemap missing from robots.txt')
-          urls=[node.text for node in live.iter('{*}loc')]
+          urls=[node.text for node in live.iter('{http://www.sitemaps.org/schemas/sitemap/0.9}loc')]
           if base not in urls: raise ValueError('Primary URL missing')
           for url in urls:
               if not url or not url.startswith(base): raise ValueError('Unexpected sitemap origin')
