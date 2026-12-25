@@ -108,7 +108,7 @@ jobs:
           print('Read-only preflight complete.')
           PY
       - name: Save migration candidate for owner review
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: seo-migration-candidate
           path: migration-candidate/
