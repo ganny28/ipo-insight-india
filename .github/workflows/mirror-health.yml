@@ -46,6 +46,8 @@ jobs:
               html, _ = get(mirror + '/')
               if 'reader.js' not in html or 'IPO Insight India' not in html or '2ud_7VdGNnyWBuoCzKxiEvtFOASGZiBvxO9ndA7_zLc' not in html:
                   raise ValueError('Homepage or Search Console verification marker missing')
+              if html.count('https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-6637807466379366') != 1:
+                  raise ValueError('Expected exactly one AdSense publisher script')
           def reader():
               js, _ = get(mirror + '/reader.js')
               if main + '/data.js' not in js:
@@ -71,10 +73,12 @@ jobs:
                   raise ValueError('Public data timestamp is stale or invalid')
               print('Public data checked at', checked.isoformat())
           def guides():
-              for page in ('calculator.html', 'ipo-marathi.html', 'ipo-research-guide.html', 'project.html'):
+              for page in ('calculator.html', 'ipo-marathi.html', 'ipo-research-guide.html', 'ipo-calendar-update.html', 'project.html'):
                   html, _ = get(mirror + '/' + page)
                   if '<html' not in html.lower():
                       raise ValueError('Expected HTML for ' + page)
+                  if page == 'project.html' and not all(marker in html for marker in ('advertising-privacy', 'policies.google.com/technologies/partner-sites', 'cloudflare.com/privacypolicy')):
+                      raise ValueError('Advertising and hosting privacy disclosure missing')
           def probe(item):
               name, func = item
               for attempt in range(3):
