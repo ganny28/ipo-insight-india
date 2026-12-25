@@ -36,3 +36,14 @@ Open the [GitHub Actions dashboard](https://github.com/ganny28/ipo-insight-india
 - Monthly: verify a recent restorable backup, domain/hosting account access, action usage and account security. Maintain two-factor authentication and recovery options privately. Update workflow dependencies after reviewing official release notes.
 
 These controls reduce deployment risk, but no external service promises permanent free availability, uninterrupted operation, approval, first-page ranking or revenue.
+
+## Independent, free scheduled monitoring
+
+The live data pipeline runs on standard GitHub-hosted Linux runners in this public repository, without needing a ChatGPT session. All times below are IST; actual starts can be delayed by GitHub.
+
+- [IPO Pages and public data](https://github.com/ganny28/ipo-insight-india/actions/workflows/ipo.yml): 10 AM, 1 PM and 4 PM daily, with follow-up checks at 11:30 AM, 2:30 PM and 5:30 PM. It validates snapshots, retrieves public sources, deploys the primary site and preserves verified data on failure. The mirror reads the same public feed from the primary host.
+- [Primary monitoring and recovery](https://github.com/ganny28/ipo-insight-india/actions/workflows/guardian.yml): hourly at minute 47 IST; retry failures and redeploy validated primary assets when necessary.
+- [Verified backups](https://github.com/ganny28/ipo-insight-india/actions/workflows/backup.yml): daily at 6:23 PM IST, with a tested backup branch and downloadable archive.
+- [Cloudflare mirror and AdSense file health](https://github.com/ganny28/ipo-insight-india/actions/workflows/mirror-health.yml): hourly at minute 11 IST, plus manual dispatch. Checks homepage and verification marker, mirror reader, ads.txt, primary feed freshness/CORS, and guide pages. Retries transient failures before marking the run failed. The initial run passed all five checks. This workflow needs no account tokens and never modifies the live mirror.
+
+For failure alerts, use [GitHub Actions notification settings](https://github.com/settings/notifications) to enable email or web notifications for failed workflow runs. These are GitHub notifications, not ChatGPT messages. Check Actions periodically and re-enable scheduled workflows if GitHub disables them. See [GitHub Actions billing and usage](https://docs.github.com/en/actions/concepts/billing-and-usage). The automatic checks cover public functionality, not private AdSense review status or automatic editorial/SEO decisions. Static Cloudflare design changes still require a verified package upload to the existing project.
