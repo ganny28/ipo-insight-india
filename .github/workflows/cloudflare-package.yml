@@ -1,0 +1,169 @@
+# Builds a verified fallback ZIP and deploys changes only to the existing Cloudflare project.
+# Manual runs package only unless deploy or reconcile is selected; scheduled sitemap reconciliation deploys only on differences.
+# Keep canonical and original data host until a planned SEO migration.
+name: Cloudflare deployment package
+on:
+  workflow_dispatch:
+    inputs:
+      deploy:
+        description: Deploy to the existing Cloudflare production project
+        type: boolean
+        default: false
+      reconcile:
+        description: Compare live sitemap and deploy only if different
+        type: boolean
+        default: false
+  schedule:
+    - cron: '37 13 * * *'
+  push:
+    branches: [main]
+    paths:
+      - 'docs/**'
+      - '!docs/data.js'
+permissions:
+  contents: read
+concurrency:
+  group: cloudflare-production
+  cancel-in-progress: false
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Validate original public data and assets
+        run: python3 scripts/test.py
+      - name: Build and validate Cloudflare ZIP
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re, shutil, tempfile, zipfile
+
+          with tempfile.TemporaryDirectory() as tmp:
+              root = Path(tmp) / 'site'
+              shutil.copytree('docs', root)
+              index = root / 'index.html'
+              html = index.read_text(encoding='utf-8')
+              verification = '<meta name="google-site-verification" content="2ud_7VdGNnyWBuoCzKxiEvtFOASGZiBvxO9ndA7_zLc" />'
+              if verification not in html:
+                  if 'google-site-verification' in html:
+                      raise ValueError('Verification markup changed; review before packaging')
+                  html, count = re.subn(r'</head>', verification + '\n</head>', html, flags=re.I)
+                  if count != 1:
+                      raise ValueError('Expected one HTML head closing tag')
+                  index.write_text(html, encoding='utf-8')
+              reader = root / 'reader.js'
+              js = reader.read_text(encoding='utf-8')
+              local = "fetch('./data.js'"
+              remote = "fetch('https://ipoinsight.hexname.com/data.js'"
+              if js.count(local) == 1 and remote not in js:
+                  reader.write_text(js.replace(local, remote), encoding='utf-8')
+              elif js.count(remote) != 1 or local in js:
+                  raise ValueError('Data URL changed; review before packaging')
+              ads = 'google.com, pub-6637807466379366, DIRECT, f08c47fec0942fa0\n'
+              (root / 'ads.txt').write_text(ads, encoding='utf-8')
+              required = {'index.html', 'data.js', 'reader.js', 'ads.txt', 'robots.txt', 'sitemap.xml', 'style.css', 'app.js'}
+              with zipfile.ZipFile('ipoinsight-cloudflare.zip', 'w', compression=zipfile.ZIP_DEFLATED) as archive:
+                  for file in sorted(root.rglob('*')):
+                      if file.is_file():
+                          archive.write(file, file.relative_to(root).as_posix())
+              with zipfile.ZipFile('ipoinsight-cloudflare.zip') as archive:
+                  assert required.issubset(archive.namelist()), 'Required files missing'
+                  assert archive.testzip() is None, 'ZIP integrity check failed'
+                  assert verification in archive.read('index.html').decode()
+                  assert remote in archive.read('reader.js').decode()
+                  assert archive.read('ads.txt').decode() == ads
+                  print(f'Validated {len(archive.namelist())} files in the Cloudflare ZIP')
+          PY
+      - uses: actions/upload-artifact@v7
+        with:
+          name: cloudflare-ready
+          path: ipoinsight-cloudflare.zip
+          if-no-files-found: error
+          retention-days: 30
+      - name: Decide whether production deployment is needed
+        id: decision
+        env:
+          TRIGGER: ${{ github.event_name }}
+          MANUAL_DEPLOY: ${{ inputs.deploy }}
+          MANUAL_RECONCILE: ${{ inputs.reconcile }}
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_REF" != 'refs/heads/main' ]; then
+            echo 'deploy=false' >> "$GITHUB_OUTPUT"
+          elif [ "$TRIGGER" = push ] || [ "$MANUAL_DEPLOY" = true ]; then
+            echo 'deploy=true' >> "$GITHUB_OUTPUT"
+          elif [ "$TRIGGER" = schedule ] || [ "$MANUAL_RECONCILE" = true ]; then
+            python3 - <<'PY'
+          import os, pathlib, urllib.request, xml.etree.ElementTree as ET, zipfile
+          url='https://ipoinsightindia.pages.dev/sitemap.xml'
+          req=urllib.request.Request(url,headers={'Cache-Control':'no-cache','User-Agent':'IPO-Insight-Reconcile/1.0'})
+          with urllib.request.urlopen(req,timeout=20) as response:
+              if response.status!=200 or response.url!=url:
+                  raise ValueError('Unexpected live mirror sitemap response; no deployment attempted')
+              live=ET.fromstring(response.read(8_000_001))
+          with zipfile.ZipFile('ipoinsight-cloudflare.zip') as archive:
+              expected=ET.fromstring(archive.read('sitemap.xml'))
+          ns='{http://www.sitemaps.org/schemas/sitemap/0.9}'
+          if live.tag!=ns+'urlset' or expected.tag!=live.tag:
+              raise ValueError('Unexpected sitemap XML; manual review required')
+          def shape(x):
+              return (x.tag,dict(x.attrib),(x.text or '').strip(),[shape(c) for c in x])
+          deploy=shape(live)!=shape(expected)
+          with open(os.environ['GITHUB_OUTPUT'],'a',encoding='utf-8') as out:
+              print('deploy='+str(deploy).lower(),file=out)
+          with open(os.environ['GITHUB_STEP_SUMMARY'],'a',encoding='utf-8') as summary:
+              print('Sitemap differs; deployment needed.' if deploy else 'Sitemap already synchronized; no production deployment needed.',file=summary)
+          PY
+          else
+            echo 'deploy=false' >> "$GITHUB_OUTPUT"
+          fi
+      - name: Prepare pinned official deployment CLI
+        if: steps.decision.outputs.deploy == 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/cloudflare-site" "$RUNNER_TEMP/cloudflare-cli"
+          unzip -q ipoinsight-cloudflare.zip -d "$RUNNER_TEMP/cloudflare-site"
+          npm install --prefix "$RUNNER_TEMP/cloudflare-cli" --no-audit --no-fund wrangler@4.177.0
+      - name: Verify existing project and deploy production
+        if: steps.decision.outputs.deploy == 'true'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          WRANGLER_SEND_METRICS: 'false'
+        run: |
+          set -euo pipefail
+          branch=$(python3 - <<'PY'
+          import json, os, urllib.request
+          account = os.environ['CLOUDFLARE_ACCOUNT_ID']
+          token = os.environ['CLOUDFLARE_API_TOKEN']
+          url = f'https://api.cloudflare.com/client/v4/accounts/{account}/pages/projects/ipoinsightindia'
+          req = urllib.request.Request(url, headers={'Authorization': 'Bearer ' + token})
+          with urllib.request.urlopen(req, timeout=20) as response:
+              data = json.load(response)
+          project = data['result']
+          if not data['success'] or project['name'] != 'ipoinsightindia' or project['subdomain'] != 'ipoinsightindia.pages.dev':
+              raise SystemExit('Existing Cloudflare project not confirmed; aborting deployment')
+          branch = project.get('production_branch')
+          if not branch or not isinstance(branch, str):
+              raise SystemExit('Production branch not confirmed; aborting deployment')
+          print(branch)
+          PY
+          )
+          "$RUNNER_TEMP/cloudflare-cli/node_modules/.bin/wrangler" pages deploy "$RUNNER_TEMP/cloudflare-site" --project-name=ipoinsightindia --branch="$branch" --commit-hash="$GITHUB_SHA"
+      - name: Verify production mirror after deployment
+        if: steps.decision.outputs.deploy == 'true'
+        run: |
+          set -euo pipefail
+          base='https://ipoinsightindia.pages.dev'
+          for attempt in 1 2 3 4; do
+            if curl -fsSL --proto '=https' --proto-redir '=https' --max-time 20 "$base/" -o "$RUNNER_TEMP/mirror-index" && cmp -s "$RUNNER_TEMP/mirror-index" "$RUNNER_TEMP/cloudflare-site/index.html" && curl -fsSL --max-time 15 "$base/ads.txt" -o "$RUNNER_TEMP/mirror-ads" && cmp -s "$RUNNER_TEMP/mirror-ads" "$RUNNER_TEMP/cloudflare-site/ads.txt" && curl -fsSL --max-time 15 "$base/reader.js" -o "$RUNNER_TEMP/mirror-reader" && cmp -s "$RUNNER_TEMP/mirror-reader" "$RUNNER_TEMP/cloudflare-site/reader.js" && curl -fsSL --max-time 15 "$base/sitemap.xml" -o "$RUNNER_TEMP/mirror-sitemap" && cmp -s "$RUNNER_TEMP/mirror-sitemap" "$RUNNER_TEMP/cloudflare-site/sitemap.xml"; then
+              echo 'Existing production domain, ads.txt, data reader and sitemap confirmed.' >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            sleep 12
+          done
+          echo '::error::Production verification failed. Check existing Cloudflare deployment and roll back if necessary.'
+          exit 1
