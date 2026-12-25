@@ -1,25 +1,34 @@
-# This builds an uploadable ZIP only. It never changes a live website.
-# Actions > Cloudflare deployment package > Run workflow > main.
-# Download cloudflare-ready, extract it, then upload ipoinsight-cloudflare.zip
-# to the existing Cloudflare Pages project (ipoinsightindia) > Create deployment.
-# Keep the current canonical and original data host until a planned SEO migration.
+# Builds a verified fallback ZIP and deploys changes only to the existing Cloudflare project.
+# Manual runs package only unless deploy is selected. Data-only updates are served from the primary feed.
+# Keep canonical and original data host until a planned SEO migration.
 name: Cloudflare deployment package
 on:
   workflow_dispatch:
+    inputs:
+      deploy:
+        description: Deploy to the existing Cloudflare production project
+        type: boolean
+        default: false
   push:
     branches: [main]
     paths:
-      - '.github/workflows/cloudflare-package.yml'
+      - 'docs/**'
+      - '!docs/data.js'
 permissions:
   contents: read
+concurrency:
+  group: cloudflare-production
+  cancel-in-progress: false
 jobs:
   package:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - name: Validate original public data and assets
+        run: python3 scripts/test.py
       - name: Build and validate Cloudflare ZIP
         run: |
           python3 - <<'PY'
@@ -68,3 +77,50 @@ jobs:
           path: ipoinsight-cloudflare.zip
           if-no-files-found: error
           retention-days: 30
+      - name: Prepare pinned official deployment CLI
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || inputs.deploy == true)
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/cloudflare-site" "$RUNNER_TEMP/cloudflare-cli"
+          unzip -q ipoinsight-cloudflare.zip -d "$RUNNER_TEMP/cloudflare-site"
+          npm install --prefix "$RUNNER_TEMP/cloudflare-cli" --no-audit --no-fund wrangler@4.177.0
+      - name: Verify existing project and deploy production
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || inputs.deploy == true)
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          WRANGLER_SEND_METRICS: 'false'
+        run: |
+          set -euo pipefail
+          branch=$(python3 - <<'PY'
+          import json, os, urllib.request
+          account = os.environ['CLOUDFLARE_ACCOUNT_ID']
+          token = os.environ['CLOUDFLARE_API_TOKEN']
+          url = f'https://api.cloudflare.com/client/v4/accounts/{account}/pages/projects/ipoinsightindia'
+          req = urllib.request.Request(url, headers={'Authorization': 'Bearer ' + token})
+          with urllib.request.urlopen(req, timeout=20) as response:
+              data = json.load(response)
+          project = data['result']
+          if not data['success'] or project['name'] != 'ipoinsightindia' or project['subdomain'] != 'ipoinsightindia.pages.dev':
+              raise SystemExit('Existing Cloudflare project not confirmed; aborting deployment')
+          branch = project.get('production_branch')
+          if not branch or not isinstance(branch, str):
+              raise SystemExit('Production branch not confirmed; aborting deployment')
+          print(branch)
+          PY
+          )
+          "$RUNNER_TEMP/cloudflare-cli/node_modules/.bin/wrangler" pages deploy "$RUNNER_TEMP/cloudflare-site" --project-name=ipoinsightindia --branch="$branch" --commit-hash="$GITHUB_SHA"
+      - name: Verify production mirror after deployment
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || inputs.deploy == true)
+        run: |
+          set -euo pipefail
+          base='https://ipoinsightindia.pages.dev'
+          for attempt in 1 2 3 4; do
+            if curl -fsSL --proto '=https' --proto-redir '=https' --max-time 20 "$base/" -o "$RUNNER_TEMP/mirror-index" && cmp -s "$RUNNER_TEMP/mirror-index" "$RUNNER_TEMP/cloudflare-site/index.html" && curl -fsSL --max-time 15 "$base/ads.txt" -o "$RUNNER_TEMP/mirror-ads" && cmp -s "$RUNNER_TEMP/mirror-ads" "$RUNNER_TEMP/cloudflare-site/ads.txt" && curl -fsSL --max-time 15 "$base/reader.js" -o "$RUNNER_TEMP/mirror-reader" && cmp -s "$RUNNER_TEMP/mirror-reader" "$RUNNER_TEMP/cloudflare-site/reader.js"; then
+              echo 'Existing production domain, ads.txt and data reader confirmed.' >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            sleep 12
+          done
+          echo '::error::Production verification failed. Check existing Cloudflare deployment and roll back if necessary.'
+          exit 1
