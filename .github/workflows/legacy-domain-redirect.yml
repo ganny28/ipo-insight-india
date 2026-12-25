@@ -78,9 +78,12 @@ jobs:
           def verify():
               for old,new in pairs.items():
                   try:
-                      with opener.open(source+old,timeout=15) as r:
+                      request=urllib.request.Request(source+old,headers={'User-Agent':'IPO-Insight-Redirect-Monitor/1.0','Accept':'*/*','Cache-Control':'no-cache'})
+                      with opener.open(request,timeout=15) as r:
                           raise ValueError(f'{old}: got {r.status} instead of 301')
                   except urllib.error.HTTPError as r:
+                      if r.code==403:
+                          raise SystemExit(f'{old}: HTTP 403 Forbidden; server={r.headers.get("Server","unknown")}; cf-ray={r.headers.get("CF-Ray","not present")}. Verification blocked; do not activate legacy DNS.')
                       if r.code!=301 or r.headers.get('Location')!=target+new:
                           raise ValueError(f'{old}: expected 301 to {target+new}; got {r.code} {r.headers.get("Location")}')
           for attempt in range(4):
