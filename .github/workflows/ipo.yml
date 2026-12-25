@@ -23,6 +23,7 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 12
+          ref: ${{ github.ref }}
       - name: Establish validated fallback
         run: |
           if ! python3 scripts/test.py; then

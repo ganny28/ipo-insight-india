@@ -1,0 +1,115 @@
+# No Google credentials, no repository writes and no deployment.
+name: SEO migration readiness - read only
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/seo-migration-readiness.yml']
+permissions: {}
+concurrency:
+  group: seo-migration-readiness
+  cancel-in-progress: false
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Validate public pages and prepare migration candidate only
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import os, pathlib, re, urllib.request, urllib.parse, xml.etree.ElementTree as ET
+          from html.parser import HTMLParser
+          from concurrent.futures import ThreadPoolExecutor
+          from datetime import datetime, timezone
+          OLD = 'https://ipoinsight.hexname.com'
+          NEW = 'https://ipoinsightindia.pages.dev'
+          NS = 'http://www.sitemaps.org/schemas/sitemap/0.9'
+          OUT = pathlib.Path('migration-candidate')
+          OUT.mkdir()
+          class Redirects(urllib.request.HTTPRedirectHandler):
+              def __init__(self):
+                  self.hops = []
+              def redirect_request(self, req, fp, code, msg, headers, newurl):
+                  target = urllib.parse.urlsplit(newurl)
+                  if target.scheme != 'https' or target.netloc not in ('ipoinsight.hexname.com', 'ipoinsightindia.pages.dev'):
+                      raise ValueError('Unexpected redirect destination')
+                  self.hops.append((code, req.full_url, newurl))
+                  return super().redirect_request(req, fp, code, msg, headers, newurl)
+          def get(url, origin=None):
+              redirect = Redirects()
+              headers = {'User-Agent': 'IPO-Insight-SEO-Readiness/1.0', 'Cache-Control': 'no-cache'}
+              if origin:
+                  headers['Origin'] = origin
+              with urllib.request.build_opener(redirect).open(urllib.request.Request(url, headers=headers), timeout=20) as r:
+                  body = r.read(8_000_001)
+                  if r.status != 200 or not body or len(body) > 8_000_000:
+                      raise ValueError('Invalid response')
+                  return body.decode('utf-8'), r.geturl(), r.headers, redirect.hops
+          class Tags(HTMLParser):
+              def __init__(self):
+                  super().__init__()
+                  self.canonical = []
+                  self.robots = []
+              def handle_starttag(self, tag, attrs):
+                  a = dict(attrs)
+                  if tag == 'link' and 'canonical' in (a.get('rel') or '').lower().split():
+                      self.canonical.append(a.get('href'))
+                  if tag == 'meta' and (a.get('name') or '').lower() in ('robots', 'googlebot'):
+                      self.robots.append(a.get('content') or '')
+          def page(path):
+              old_html, old_final, _, hops = get(OLD + path)
+              html, final, headers, _ = get(NEW + path)
+              if urllib.parse.urlsplit(final).netloc != 'ipoinsightindia.pages.dev':
+                  raise ValueError('New page redirected away: ' + path)
+              t = Tags(); t.feed(html)
+              if len(t.canonical) != 1 or not t.canonical[0]:
+                  raise ValueError('Missing or ambiguous canonical: ' + path)
+              if 'noindex' in (' '.join(t.robots) + ' ' + headers.get('X-Robots-Tag', '')).lower():
+                  raise ValueError('New page blocked from indexing: ' + path)
+              if 'ca-pub-6637807466379366' not in html:
+                  raise ValueError('AdSense marker missing: ' + path)
+              permanent = old_final == final and any(h[0] in (301, 308) for h in hops)
+              return (path, final, t.canonical[0], permanent)
+          sitemap, _, _, _ = get(OLD + '/sitemap.xml')
+          xml = ET.fromstring(sitemap)
+          paths = {'/', '/calculator.html', '/ipo-marathi.html', '/ipo-research-guide.html', '/ipo-calendar-update.html', '/project.html'}
+          for loc in xml.findall('.//{' + NS + '}loc'):
+              url = urllib.parse.urlsplit(loc.text or '')
+              if url.scheme != 'https' or url.netloc not in ('ipoinsight.hexname.com', 'ipoinsightindia.pages.dev') or url.query or url.fragment:
+                  raise ValueError('Unexpected sitemap URL')
+              if not re.fullmatch(r'/(?:[a-z0-9-]+(?:\.html)?)?', url.path):
+                  raise ValueError('Unmapped sitemap path')
+              paths.add(url.path)
+          if len(paths) > 50:
+              raise ValueError('Unexpected number of pages; review mapping')
+          feed, feed_url, headers, _ = get(OLD + '/data.js', NEW)
+          if feed_url != OLD + '/data.js' or not feed.strip().startswith('window.IPO_DATA=') or headers.get('Access-Control-Allow-Origin') not in ('*', NEW):
+              raise ValueError('Existing primary data feed or CORS broken')
+          rows = []
+          with ThreadPoolExecutor(max_workers=4) as pool:
+              rows = list(pool.map(page, sorted(paths)))
+          finals = sorted({row[1] for row in rows})
+          ET.register_namespace('', NS)
+          candidate = ET.Element('{' + NS + '}urlset')
+          for final in finals:
+              entry = ET.SubElement(candidate, '{' + NS + '}url')
+              ET.SubElement(entry, '{' + NS + '}loc').text = final
+          ET.ElementTree(candidate).write(OUT / 'sitemap-CANDIDATE.xml', encoding='utf-8', xml_declaration=True)
+          report = ['# SEO migration readiness (read only)', '', 'Checked: ' + datetime.now(timezone.utc).isoformat(), '', 'This workflow does NOT check private AdSense approval, change canonical tags, publish a sitemap, redirect old pages, submit indexing requests, or deploy.', '', 'PASS: Old public data endpoint and CORS remain intact.', '', '| Old path | New final URL | Current canonical | Permanent old redirect |', '|---|---|---|---|']
+          for path, final, canonical, redirect in rows:
+              report.append('| ' + path + ' | ' + final + ' | ' + canonical + ' | ' + ('Yes' if redirect else 'Not verified') + ' |')
+          migrated = all(final == canonical and redirect for _, final, canonical, redirect in rows)
+          report += ['', 'Migration state: ' + ('Canonical and redirect checks passed; verify sitemap and Search Console manually.' if migrated else 'NOT MIGRATED - review only. Keep the old site and data feed live.'), '', 'After AdSense displays Ready, use the URL mapping and candidate sitemap to prepare a tested migration. Submit the actual new-domain sitemap in Search Console only after it is deployed with matching canonicals; use Request indexing there. Never use Change of Address until equivalent old page redirects are verified.', '', 'Candidate sitemap is for review, not publication. No Google account access used.']
+          report = '\n'.join(report) + '\n'
+          (OUT / 'README.md').write_text(report, encoding='utf-8')
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as f:
+              f.write(report)
+          print('Read-only preflight complete.')
+          PY
+      - name: Save migration candidate for owner review
+        uses: actions/upload-artifact@v6
+        with:
+          name: seo-migration-candidate
+          path: migration-candidate/
+          retention-days: 7

@@ -54,6 +54,39 @@ jobs:
                   if count != 1:
                       raise ValueError('Expected one HTML head closing tag')
                   index.write_text(html, encoding='utf-8')
+              # Ads are configured only on the authorized Cloudflare mirror.
+              # Keep Auto Ads disabled in AdSense until the site is Ready.
+              policy = root / 'project.html'
+              policy_html = policy.read_text(encoding='utf-8')
+              notice = ('<p id="advertising-privacy"><strong>Advertising and hosting:</strong> '
+                        'This Cloudflare-hosted version may use Google AdSense to display ads after approval. '
+                        'Google and its advertising partners may use cookies, web beacons, device identifiers and IP addresses to serve and measure ads. '
+                        'Where required, visitors can consent, decline or manage preferences using Google’s privacy message. '
+                        'You can change ad personalization in <a href="https://myadcenter.google.com/">Google My Ad Center</a> '
+                        'and learn <a href="https://policies.google.com/technologies/partner-sites">how Google uses data on partner sites</a>. '
+                        'Cloudflare may process connection information to deliver and secure this website; see its '
+                        '<a href="https://www.cloudflare.com/privacypolicy/">privacy policy</a>. '
+                        'No Google Analytics is installed. IPO watchlists and notes are stored locally in your browser.</p>')
+              if 'id="advertising-privacy"' not in policy_html:
+                  policy_html, count = re.subn(r'<h2\b[^>]*\bid=["\x27]terms["\x27][^>]*>',
+                                               lambda m: notice + '\n' + m.group(0), policy_html)
+                  if count != 1:
+                      raise ValueError('Privacy policy insertion point changed')
+                  policy.write_text(policy_html, encoding='utf-8')
+              ad_code = ('<script async src="https://pagead2.googlesyndication.com/pagead/js/'
+                         'adsbygoogle.js?client=ca-pub-6637807466379366" crossorigin="anonymous"></script>')
+              for page in root.rglob('*.html'):
+                  if page.name == 'offline.html':
+                      continue
+                  page_html = page.read_text(encoding='utf-8')
+                  if 'adsbygoogle.js' in page_html:
+                      if page_html.count(ad_code) != 1:
+                          raise ValueError(f'Unexpected AdSense tag: {page}')
+                      continue
+                  page_html, count = re.subn(r'</head>', lambda m: ad_code + '\n' + m.group(0), page_html, flags=re.I)
+                  if count != 1:
+                      raise ValueError(f'Expected one HTML head closing tag: {page}')
+                  page.write_text(page_html, encoding='utf-8')
               reader = root / 'reader.js'
               js = reader.read_text(encoding='utf-8')
               local = "fetch('./data.js'"
@@ -74,6 +107,8 @@ jobs:
                   assert archive.testzip() is None, 'ZIP integrity check failed'
                   assert verification in archive.read('index.html').decode()
                   assert remote in archive.read('reader.js').decode()
+                  assert ad_code in archive.read('index.html').decode()
+                  assert 'advertising-privacy' in archive.read('project.html').decode()
                   assert archive.read('ads.txt').decode() == ads
                   print(f'Validated {len(archive.namelist())} files in the Cloudflare ZIP')
           PY

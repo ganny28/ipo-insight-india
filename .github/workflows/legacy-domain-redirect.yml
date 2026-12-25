@@ -1,0 +1,98 @@
+# A separate redirect-only project. Does not change the live site, DNS, canonical or Google settings.
+# Keep old DNS unchanged until AdSense is Ready AND the data reader no longer depends on the old host.
+name: Legacy domain 301 redirect staging
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/legacy-domain-redirect.yml'
+permissions:
+  contents: read
+concurrency:
+  group: legacy-redirect-staging
+  cancel-in-progress: false
+jobs:
+  stage:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Build isolated permanent redirect rules
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/legacy-redirect" "$RUNNER_TEMP/redirect-cli"
+          cat > "$RUNNER_TEMP/legacy-redirect/_redirects" <<'RULES'
+          / https://ipoinsightindia.pages.dev/ 301
+          /index.html https://ipoinsightindia.pages.dev/ 301
+          /calculator.html https://ipoinsightindia.pages.dev/calculator 301
+          /marathi.html https://ipoinsightindia.pages.dev/marathi 301
+          /ipo-research-guide.html https://ipoinsightindia.pages.dev/ipo-research-guide 301
+          /ipo-calendar-update.html https://ipoinsightindia.pages.dev/ipo-calendar-update 301
+          /project.html https://ipoinsightindia.pages.dev/project 301
+          /* https://ipoinsightindia.pages.dev/:splat 301
+          RULES
+          printf '%s\n' '<!doctype html><html lang="en"><meta name="robots" content="noindex"><title>IPO Insight India redirect</title><a href="https://ipoinsightindia.pages.dev/">IPO Insight India</a></html>' > "$RUNNER_TEMP/legacy-redirect/index.html"
+          npm install --prefix "$RUNNER_TEMP/redirect-cli" --no-audit --no-fund wrangler@4.177.0
+      - name: Create or verify only the independent staging project and deploy
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          WRANGLER_SEND_METRICS: 'false'
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, subprocess, urllib.request, urllib.error
+          project='ipoinsight-legacy-redirect'
+          host=project+'.pages.dev'
+          account=os.environ['CLOUDFLARE_ACCOUNT_ID']
+          request=urllib.request.Request(f'https://api.cloudflare.com/client/v4/accounts/{account}/pages/projects/{project}',headers={'Authorization':'Bearer '+os.environ['CLOUDFLARE_API_TOKEN']})
+          cli=os.path.join(os.environ['RUNNER_TEMP'],'redirect-cli/node_modules/.bin/wrangler')
+          def check():
+              with urllib.request.urlopen(request,timeout=20) as response:
+                  payload=json.load(response)
+              p=payload['result']
+              if not payload['success'] or p['name']!=project or p['subdomain']!=host or p['production_branch']!='main':
+                  raise SystemExit('Unexpected project; aborting')
+              if any(d!=host for d in p.get('domains',[])):
+                  raise SystemExit('Custom domain attached; refusing staging deployment')
+          try:
+              check()
+          except urllib.error.HTTPError as exc:
+              if exc.code!=404:
+                  raise
+              subprocess.run([cli,'pages','project','create',project,'--production-branch=main'],check=True)
+              check()
+          subprocess.run([cli,'pages','deploy',os.path.join(os.environ['RUNNER_TEMP'],'legacy-redirect'),'--project-name='+project,'--branch=main'],check=True)
+          PY
+      - name: Verify live HTTP 301 destinations without following redirects
+        run: |
+          python3 - <<'PY'
+          import os,time,urllib.request,urllib.error
+          source='https://ipoinsight-legacy-redirect.pages.dev'
+          target='https://ipoinsightindia.pages.dev'
+          pairs={'/':'/','/index.html':'/','/calculator.html':'/calculator','/marathi.html':'/marathi','/ipo-research-guide.html':'/ipo-research-guide','/ipo-calendar-update.html':'/ipo-calendar-update','/project.html':'/project','/style.css':'/style.css'}
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*args,**kwargs): return None
+          opener=urllib.request.build_opener(NoRedirect)
+          def verify():
+              for old,new in pairs.items():
+                  try:
+                      request=urllib.request.Request(source+old,headers={'User-Agent':'IPO-Insight-Redirect-Monitor/1.0','Accept':'*/*','Cache-Control':'no-cache'})
+                      with opener.open(request,timeout=15) as r:
+                          raise ValueError(f'{old}: got {r.status} instead of 301')
+                  except urllib.error.HTTPError as r:
+                      if r.code==403:
+                          raise SystemExit(f'{old}: HTTP 403 Forbidden; server={r.headers.get("Server","unknown")}; cf-ray={r.headers.get("CF-Ray","not present")}. Verification blocked; do not activate legacy DNS.')
+                      if r.code!=301 or r.headers.get('Location')!=target+new:
+                          raise ValueError(f'{old}: expected 301 to {target+new}; got {r.code} {r.headers.get("Location")}')
+          for attempt in range(4):
+              try:
+                  verify();break
+              except (ValueError, OSError):
+                  if attempt==3: raise
+                  time.sleep(10)
+          with open(os.environ['GITHUB_STEP_SUMMARY'],'a',encoding='utf-8') as f:
+              print('Verified 8 HTTP 301 routes on independent staging project. No legacy DNS, live website or Google settings changed.',file=f)
+              print('Do not attach legacy domain until AdSense Ready, live data decoupled, canonical/sitemap migration prepared, DNS and TLS checked, and rollback confirmed.',file=f)
+          PY
